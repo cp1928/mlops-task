@@ -1,0 +1,8 @@
+2026-02-21 06:16:04 - INFO - Job started
+2026-02-21 06:16:04 - INFO - Config loaded: seed=42, window=5, version=v1
+2026-02-21 06:16:04 - INFO - Config verified: seed=42, window=5, version=v1
+2026-02-21 06:16:04 - INFO - Data loaded: 10000 rows
+2026-02-21 06:16:04 - INFO - Rolling mean calculated with window=5
+2026-02-21 06:16:04 - INFO - Signals generated
+2026-02-21 06:16:04 - INFO - Metrics: signal_rate=0.4977, rows_processed=10000
+2026-02-21 06:16:04 - INFO - Job completed successfully in 22ms
