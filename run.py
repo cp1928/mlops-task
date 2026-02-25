@@ -11,39 +11,41 @@ import yaml
 
 
 # ---------------------------------------------------------------------------
-# Logging setup
+# Logging
 # ---------------------------------------------------------------------------
 
 def setup_logging(log_file: str) -> logging.Logger:
-    """Configure logger to write to both a file and stdout."""
     logger = logging.getLogger("mlops_pipeline")
-    logger.setLevel(logging.DEBUG)
+
+    if logger.hasHandlers():
+        logger.handlers.clear()
+
+    logger.setLevel(logging.INFO)
 
     formatter = logging.Formatter(
         fmt="%(asctime)s - %(levelname)s - %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
-    # File handler
     file_handler = logging.FileHandler(log_file, mode="w")
     file_handler.setFormatter(formatter)
-    logger.addHandler(file_handler)
 
-    # Console handler (stdout)
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(formatter)
+
+    logger.addHandler(file_handler)
     logger.addHandler(console_handler)
 
     return logger
 
 
 # ---------------------------------------------------------------------------
-# Config loading
+# Config
 # ---------------------------------------------------------------------------
 
 def load_config(config_path: str, logger: logging.Logger) -> dict:
-    """Load and validate config.yaml. Returns config dict."""
     path = Path(config_path)
+
     if not path.exists():
         raise FileNotFoundError(f"Config file not found: {config_path}")
 
@@ -51,32 +53,32 @@ def load_config(config_path: str, logger: logging.Logger) -> dict:
         config = yaml.safe_load(f)
 
     if not isinstance(config, dict):
-        raise ValueError("Invalid config file: expected a YAML mapping.")
+        raise ValueError("Invalid config format")
 
-    required_keys = {"seed", "window", "version"}
-    missing = required_keys - config.keys()
+    required = {"seed", "window", "version"}
+    missing = required - config.keys()
     if missing:
-        raise KeyError(f"Config is missing required keys: {missing}")
+        raise KeyError(f"Missing config keys: {missing}")
 
-    # Type / range validation
     if not isinstance(config["seed"], int):
-        raise TypeError(f"Config 'seed' must be an integer, got {type(config['seed'])}")
+        raise TypeError("seed must be int")
+
     if not isinstance(config["window"], int) or config["window"] < 1:
-        raise ValueError(f"Config 'window' must be a positive integer, got {config['window']}")
+        raise ValueError("window must be positive int")
 
     logger.info(
         f"Config loaded: seed={config['seed']}, "
         f"window={config['window']}, version={config['version']}"
     )
+
     return config
 
 
 # ---------------------------------------------------------------------------
-# Data loading
+# Data
 # ---------------------------------------------------------------------------
 
 def load_data(input_path: str, logger: logging.Logger) -> pd.DataFrame:
-    """Load and validate the CSV file. Returns DataFrame."""
     path = Path(input_path)
 
     if not path.exists():
@@ -84,133 +86,113 @@ def load_data(input_path: str, logger: logging.Logger) -> pd.DataFrame:
 
     try:
         df = pd.read_csv(path)
-    except Exception as exc:
-        raise ValueError(f"Failed to parse CSV file '{input_path}': {exc}") from exc
+    except Exception as e:
+        raise ValueError(f"Invalid CSV file: {e}")
 
     if df.empty:
-        raise ValueError(f"Input file is empty: {input_path}")
+        raise ValueError("Dataset is empty")
 
     if "close" not in df.columns:
-        raise KeyError(
-            f"Required column 'close' not found. "
-            f"Available columns: {list(df.columns)}"
-        )
+        raise KeyError("Missing 'close' column")
 
     logger.info(f"Data loaded: {len(df)} rows")
+
     return df
 
 
 # ---------------------------------------------------------------------------
-# Pipeline logic
+# Core Logic
 # ---------------------------------------------------------------------------
 
 def compute_rolling_mean(df: pd.DataFrame, window: int, logger: logging.Logger) -> pd.Series:
-    """Compute rolling mean of the 'close' column."""
-    rolling_mean = df["close"].rolling(window=window, min_periods=1).mean()
-    logger.info(f"Rolling mean calculated with window={window}")
+    rolling_mean = df["close"].rolling(window=window).mean()
+    logger.info(f"Rolling mean computed with window={window}")
     return rolling_mean
 
 
 def generate_signals(df: pd.DataFrame, rolling_mean: pd.Series, logger: logging.Logger) -> pd.Series:
-    """Generate buy/hold signals: 1 if close > rolling_mean, else 0."""
     signals = (df["close"] > rolling_mean).astype(int)
     logger.info("Signals generated")
     return signals
 
 
 # ---------------------------------------------------------------------------
-# Output helpers
+# Output
 # ---------------------------------------------------------------------------
 
-def write_metrics(output_path: str, metrics: dict) -> None:
-    """Write metrics dict to JSON file."""
-    with open(output_path, "w") as f:
+def write_metrics(path: str, metrics: dict):
+    with open(path, "w") as f:
         json.dump(metrics, f, indent=2)
 
 
-def write_error_output(output_path: str, version: str, error_message: str) -> None:
-    """Write error JSON to output file (best-effort)."""
+def write_error(path: str, version: str, message: str):
     error_payload = {
         "version": version,
         "status": "error",
-        "error_message": error_message,
+        "error_message": message,
     }
     try:
-        with open(output_path, "w") as f:
+        with open(path, "w") as f:
             json.dump(error_payload, f, indent=2)
     except Exception:
-        pass  # If we can't write the error file, nothing we can do
+        pass
 
 
 # ---------------------------------------------------------------------------
-# Main entry point
+# CLI
 # ---------------------------------------------------------------------------
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="MLOps pipeline: rolling mean signal generator."
-    )
-    parser.add_argument("--input", required=True, help="Path to input CSV file")
-    parser.add_argument("--config", required=True, help="Path to YAML config file")
-    parser.add_argument("--output", required=True, help="Path for output metrics JSON")
-    parser.add_argument("--log-file", required=True, dest="log_file", help="Path for log file")
+def parse_args():
+    parser = argparse.ArgumentParser(description="Rolling Mean Signal Pipeline")
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--log-file", required=True, dest="log_file")
     return parser.parse_args()
 
 
-def main() -> int:
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main():
     start_time = time.time()
     args = parse_args()
 
-    # Bootstrap logger before anything else
     logger = setup_logging(args.log_file)
     logger.info("Job started")
 
-    version = "v1"   # fallback if config not yet loaded
-    seed = None
+    version = "v1"
 
     try:
-        # ------------------------------------------------------------------
-        # Step 1 – Load config
-        # ------------------------------------------------------------------
+        # ---------------- CONFIG ----------------
         config = load_config(args.config, logger)
         version = str(config["version"])
         seed = int(config["seed"])
         window = int(config["window"])
 
-        logger.info(
-            f"Config verified: seed={seed}, window={window}, version={version}"
-        )
-
-        # ------------------------------------------------------------------
-        # Step 2 – Set random seed for reproducibility
-        # ------------------------------------------------------------------
         np.random.seed(seed)
 
-        # ------------------------------------------------------------------
-        # Step 3 – Load data
-        # ------------------------------------------------------------------
+        # ---------------- DATA ----------------
         df = load_data(args.input, logger)
-        rows_processed = len(df)
+        rows_processed = len(df)   # IMPORTANT: total dataset size
 
-        # ------------------------------------------------------------------
-        # Step 4 – Rolling mean
-        # ------------------------------------------------------------------
+        # ---------------- PROCESSING ----------------
         rolling_mean = compute_rolling_mean(df, window, logger)
 
-        # ------------------------------------------------------------------
-        # Step 5 – Signal generation
-        # ------------------------------------------------------------------
-        signals = generate_signals(df, rolling_mean, logger)
+        # Only compute signals where rolling mean is valid
+        valid_mask = rolling_mean.notna()
 
-        # ------------------------------------------------------------------
-        # Step 6 – Compute metrics
-        # ------------------------------------------------------------------
-        signal_rate = round(float(signals.mean()), 4)
-        latency_ms = int((time.time() - start_time) * 1000)
-
-        logger.info(
-            f"Metrics: signal_rate={signal_rate}, rows_processed={rows_processed}"
+        signals = generate_signals(
+            df[valid_mask],
+            rolling_mean[valid_mask],
+            logger
         )
+
+        signal_rate = round(float(signals.mean()), 4)
+
+        # ---------------- METRICS ----------------
+        latency_ms = int((time.time() - start_time) * 1000)
 
         metrics = {
             "version": version,
@@ -222,36 +204,31 @@ def main() -> int:
             "status": "success",
         }
 
-        # ------------------------------------------------------------------
-        # Step 7 – Write output
-        # ------------------------------------------------------------------
         write_metrics(args.output, metrics)
 
-        logger.info(f"Job completed successfully in {latency_ms}ms")
+        logger.info(f"Metrics: {metrics}")
+        logger.info("Job finished successfully")
 
-        # Print metrics to stdout as required by Docker spec
         print(json.dumps(metrics, indent=2))
 
-        return 0  # success exit code
+        return 0
 
-    except (FileNotFoundError, ValueError, KeyError, TypeError) as exc:
-        error_msg = str(exc)
+    except Exception as e:
+        error_msg = str(e)
+
         try:
-            logger.error(f"Pipeline error: {error_msg}")
+            logger.error(error_msg)
         except Exception:
             pass
-        write_error_output(args.output, version, error_msg)
-        print(json.dumps({"version": version, "status": "error", "error_message": error_msg}, indent=2))
-        return 1
 
-    except Exception as exc:
-        error_msg = f"Unexpected error: {exc}"
-        try:
-            logger.error(error_msg, exc_info=True)
-        except Exception:
-            pass
-        write_error_output(args.output, version, error_msg)
-        print(json.dumps({"version": version, "status": "error", "error_message": error_msg}, indent=2))
+        write_error(args.output, version, error_msg)
+
+        print(json.dumps({
+            "version": version,
+            "status": "error",
+            "error_message": error_msg
+        }, indent=2))
+
         return 1
 
 
